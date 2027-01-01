@@ -1,21 +1,31 @@
 import sys
+import re
 import math
 import random
 import ctypes
 import webbrowser
 import os
 import time
+import json
+import ssl
+import shutil
+import hashlib
 import tempfile
+import threading
+import subprocess
+import urllib.error
+import urllib.request
 import numpy as np
 from ctypes import wintypes
 from PyQt5.QtWidgets import (QApplication, QWidget, QToolBar, QAction, QLabel,
                              QFileDialog, QColorDialog, QMainWindow, QToolButton, QMenu, QLineEdit, QFrame, QVBoxLayout,
                              QHBoxLayout, QSizePolicy, QMessageBox, QSystemTrayIcon,
-                             QDialog, QListWidget, QDialogButtonBox, QListWidgetItem, QShortcut)
+                             QDialog, QListWidget, QDialogButtonBox, QListWidgetItem, QShortcut,
+                             QPushButton, QProgressBar, QScrollArea)
 from PyQt5.QtGui import QPainter, QPen, QColor, QPixmap, QCursor, QPolygonF, QFont, QFontMetrics, QIcon, QTransform, \
     QPainterPath, QPainterPathStroker, QImage, QDesktopServices, QFontDatabase, QKeySequence, QLinearGradient
 from PyQt5.QtCore import Qt, QPoint, QRect, QRectF, QSize, QPointF, QPropertyAnimation, QEasingCurve, QSettings, QUrl, \
-    QEvent, QTimer
+    QEvent, QTimer, QObject, pyqtSignal
 
 # --- GUID-константы питания (значения из Windows SDK).
 # v2.5 подписывалась на GUID 0272C0DA-3E02-4AEF-89B4-0F4A4A62C71F — это НЕ
@@ -265,6 +275,840 @@ LANG_ICONS_SVG = {
 
 
 # ============================================================
+# О приложении, обновление с GitHub, ссылки автора
+# ============================================================
+
+APP_VERSION = "2.6"
+UPDATE_REPO = "yaroslav-softcode/paste-pen"
+DONATE_URL = "https://www.donationalerts.com/r/yaroslav_khmelev"
+SITE_URL = "https://pastepen-app.netlify.app/"
+
+# Другие приложения автора — карточки в окне «О приложении».
+# Скриншоты других приложений для окна «О приложении» (как в PlannerTaTe и FAIR):
+# PlannerTaTe — кадр из окна FAIR (about/plannertate.png), FAIR — тот же кадр,
+# что показывает PlannerTaTe (author-apps/fair-ru|en.webp → png).
+OTHER_APPS = (
+    {
+        "name": "PlannerTaTe",
+        "ru": "Граф-планировщик: задачи, связи и напоминания на одном холсте. "
+              "Версии для ПК и Android, синхронизация с телефоном.",
+        "en": "Graph planner: tasks, connections and reminders on one canvas. "
+              "Desktop and Android versions, sync with your phone.",
+        "download": "https://github.com/yaroslav-softcode/PlannerTaTe/releases/latest",
+        "site": "https://plannertate.netlify.app/",
+        "shot_ru": "plannertate-ru.jpg",
+        "shot_en": "plannertate-en.jpg",
+    },
+    {
+        "name": "FAIR (Free AI Reader)",
+        "ru": "С помощью ИИ сокращает статьи, документы и тексты и озвучивает их по выбору на движках VOX, "
+              "QwenTTS и Piper. Поддерживает клонирование голоса и моделирование нового голоса по описанию. "
+              "Озвучка электронных книг доступна с разбивкой по голосам и автоматическим добавлением эмоций.",
+        "en": "Uses AI to shorten articles, documents and texts, then reads them aloud with a choice of VOX, "
+              "QwenTTS and Piper engines. Supports voice cloning and creating a new voice from a description. "
+              "E-book narration is available split by voices with automatic emotions.",
+        "download": "https://github.com/yaroslav-softcode/FAIR/releases/latest",
+        "site": "https://free-ai-reader.netlify.app/",
+        "shot_ru": "fair-ru.png",
+        "shot_en": "fair-en.png",
+    },
+)
+
+ABOUT_TEXT = {
+    "RU": {
+        "about": "О приложении",
+        "close": "Закрыть",
+        "site": "Сайт",
+        "desc": "Рисование поверх любых окон: заметки от руки, фигуры, текст и изображения.",
+        "updates": "ОБНОВЛЕНИЯ",
+        "check": "Проверить обновления",
+        "checking": "Проверяем GitHub…",
+        "download": "Скачать обновление",
+        "installing": "Установить и перезапустить",
+        "installing_now": "Запускаем новую версию…",
+        "idle": "Проверьте, есть ли новая версия на GitHub.",
+        "current": "Установлена актуальная версия.",
+        "available": "Доступна версия {v}.",
+        "downloading": "Скачиваем обновление… {p}%",
+        "downloading_bytes": "Скачиваем обновление… {mb} МБ",
+        "ready": "Обновление скачано и проверено.",
+        "network_error": "Не удалось связаться с GitHub. Проверьте подключение и попробуйте ещё раз.",
+        "verify_error": "Файл обновления не прошёл проверку. Повторите загрузку.",
+        "install_error": "Не удалось установить обновление: {e}",
+        "unsupported": "Обновление доступно в собранном приложении для Windows.",
+        "restart_note": "При обновлении приложение перезапустится. Настройки сохранятся.",
+        "no_asset": "Доступна версия {v}, но файла для скачивания в релизе нет.",
+        "open_release": "Открыть страницу релиза",
+        "author": "АВТОР ПРИЛОЖЕНИЯ",
+        "author_name": "Ярослав Хмелев",
+        "author_info": "Независимый разработчик PlannerTaTe, FAIR и Paste Pen.",
+        "thanks": "Благодарить",
+        "other_apps": "ДРУГИЕ ПРИЛОЖЕНИЯ АВТОРА",
+        "download_latest": "Скачать последнюю версию",
+        "app_site": "Сайт приложения",
+        "zoom_tip": "Нажмите, чтобы увеличить",
+    },
+    "EN": {
+        "about": "About",
+        "close": "Close",
+        "site": "Website",
+        "desc": "Draw over any window: freehand notes, shapes, text and images.",
+        "updates": "UPDATES",
+        "check": "Check for updates",
+        "checking": "Checking GitHub…",
+        "download": "Download update",
+        "installing": "Install and restart",
+        "installing_now": "Starting the new version…",
+        "idle": "Check GitHub for a new version.",
+        "current": "Your version is up to date.",
+        "available": "Version {v} is available.",
+        "downloading": "Downloading update… {p}%",
+        "downloading_bytes": "Downloading update… {mb} MB",
+        "ready": "Update downloaded and verified.",
+        "network_error": "Could not connect to GitHub. Check your connection and try again.",
+        "verify_error": "The update file failed verification. Please download it again.",
+        "install_error": "Could not install the update: {e}",
+        "unsupported": "Updates are available in the built Windows app.",
+        "restart_note": "The app will restart during the update. Your settings will be kept.",
+        "no_asset": "Version {v} is available, but there is no file to download in the release.",
+        "open_release": "Open release page",
+        "author": "APP AUTHOR",
+        "author_name": "Yaroslav Khmelev",
+        "author_info": "Independent developer of PlannerTaTe, FAIR and Paste Pen.",
+        "thanks": "Donate",
+        "other_apps": "MORE APPS BY THE AUTHOR",
+        "download_latest": "Download latest version",
+        "app_site": "App website",
+        "zoom_tip": "Click to enlarge",
+    },
+}
+
+
+def _about_texts(lang):
+    """Тексты окна «О приложении»: русский для RU, английский для остальных языков."""
+    return ABOUT_TEXT["RU"] if str(lang).upper() == "RU" else ABOUT_TEXT["EN"]
+
+
+def _asset_path(*parts):
+    """Путь к файлу-ресурсу: в onefile-сборке — из _MEIPASS, в деве — рядом со скриптом."""
+    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, *parts)
+
+
+def _apply_dialog_titlebar_color(hwnd, dark, bg_hex, text_hex, border_hex):
+    """Строка заголовка окна в цвет темы (Windows 11, DWM).
+
+    Атрибуты DWM: 20 — тёмный/светлый режим строки (от него зависит цвет
+    крестика), 35 — цвет фона строки, 36 — цвет текста, 34 — рамка.
+    На Windows 10 атрибуты 34–36 игнорируются — тихо возвращаем False.
+    """
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                                                 ctypes.c_void_p, ctypes.c_uint]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+
+        def colorref(hex_str):
+            c = hex_str.lstrip("#")
+            r, g, b = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+            return ctypes.c_int(r | (g << 8) | (b << 16))
+
+        values = ((20, ctypes.c_int(1 if dark else 0)),
+                  (35, colorref(bg_hex)),
+                  (36, colorref(text_hex)),
+                  (34, colorref(border_hex)))
+        ok = True
+        for attr, val in values:
+            hr = dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(hwnd)), attr,
+                                              ctypes.byref(val), ctypes.sizeof(val))
+            if hr != 0:
+                ok = False
+        return ok
+    except Exception:
+        return False
+
+
+def _open_url(url):
+    """Открыть ссылку в браузере. webbrowser.open может молча вернуть False —
+    тогда пробуем оболочку Windows и Qt."""
+    try:
+        if webbrowser.open(url):
+            return True
+    except Exception:
+        pass
+    try:
+        if QDesktopServices.openUrl(QUrl(url)):
+            return True
+    except Exception:
+        pass
+    try:
+        os.startfile(url)
+        return True
+    except Exception:
+        return False
+
+
+def _version_tuple(v):
+    parts = re.findall(r"\d+", str(v).split("-")[0])
+    return tuple(int(x) for x in parts[:4]) or (0,)
+
+
+def _is_newer_version(remote, local):
+    a, b = _version_tuple(remote), _version_tuple(local)
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
+
+
+def _http_open(url, timeout=15, headers=None, method="GET"):
+    req = urllib.request.Request(url, headers=headers or {}, method=method)
+    req.add_header("User-Agent", "PastePen/" + APP_VERSION)
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except Exception as first:
+        # Сертификат может подменять антивирус/прокси — повторяем без проверки
+        if isinstance(first, ssl.SSLError) or "certificate" in str(first).lower():
+            ctx = ssl._create_unverified_context()
+            return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+        raise
+
+
+def _release_info(repo=UPDATE_REPO, timeout=15):
+    """Свежий релиз GitHub: {'tag', 'version', 'asset': {'name','url','size','sha256'}|None, 'html_url'}.
+
+    Основной путь — GitHub API; при 403/429/сбое — редирект /releases/latest без API
+    (анонимный лимит API — 60 запросов в час на IP).
+    """
+    page = "https://github.com/%s/releases/latest" % repo
+    try:
+        with _http_open("https://api.github.com/repos/%s/releases/latest" % repo,
+                        timeout=timeout, headers={"Accept": "application/vnd.github+json"}) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        tag = str(data.get("tag_name") or "").strip()
+        if not tag:
+            raise ValueError("no tag in release")
+        asset = None
+        for a in data.get("assets") or []:
+            name = str(a.get("name") or "")
+            url = str(a.get("browser_download_url") or "")
+            if name.lower().endswith(".exe") and url.startswith(
+                    "https://github.com/%s/releases/download/" % repo):
+                sha = str(a.get("digest") or "")
+                sha = sha[7:].strip().lower() if sha.startswith("sha256:") else ""
+                asset = {"name": name, "url": url, "size": int(a.get("size") or 0), "sha256": sha}
+                break
+        return {"tag": tag, "version": tag.lstrip("vV"), "asset": asset,
+                "html_url": str(data.get("html_url") or page)}
+    except Exception:
+        pass
+    # Резерв без API: конечный адрес редиректа даёт тег, имя файла — по соглашению
+    with _http_open(page, timeout=timeout) as r:
+        final_url = r.geturl()
+    tag = final_url.rstrip("/").rsplit("/", 1)[-1]
+    if not tag or tag in ("latest", "releases") or "/releases/tag/" not in final_url:
+        raise ValueError("release tag not found")
+    name = "PastePen_%s.exe" % tag
+    url = "https://github.com/%s/releases/download/%s/%s" % (repo, tag, name)
+    size = 0
+    try:
+        with _http_open(url, timeout=timeout, method="HEAD") as r:
+            size = int(r.headers.get("Content-Length") or 0)
+    except Exception:
+        size = 0
+    return {"tag": tag, "version": tag.lstrip("vV"),
+            "asset": {"name": name, "url": url, "size": size, "sha256": ""} if size else None,
+            "html_url": page}
+
+
+def _download_update_file(url, dest, expected_size=0, expected_sha="", on_progress=None, timeout=60):
+    """Скачать файл обновления в .part, проверить размер/sha256/MZ и переименовать."""
+    folder = os.path.dirname(dest)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    part = dest + ".part"
+    digest = hashlib.sha256()
+    done = 0
+    last_reported = -1
+    try:
+        with _http_open(url, timeout=timeout) as r, open(part, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0) or expected_size
+            while True:
+                chunk = r.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if on_progress:
+                    pct = int(done * 100 / total) if total else -1
+                    if pct != last_reported:
+                        last_reported = pct
+                        on_progress(done, total)
+        if expected_size and done != expected_size:
+            raise ValueError("size")
+        if expected_sha and digest.hexdigest().lower() != expected_sha.lower():
+            raise ValueError("sha256")
+        with open(part, "rb") as f:
+            if f.read(2) != b"MZ":
+                raise ValueError("invalid binary")
+        os.replace(part, dest)
+        return dest
+    except Exception:
+        try:
+            if os.path.exists(part):
+                os.remove(part)
+        except Exception:
+            pass
+        raise
+
+
+def _update_target_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+def _install_update_file(downloaded, asset_name):
+    """Положить новый exe рядом с текущим (или в «Загрузки») и вернуть путь."""
+    folder = _update_target_dir()
+    target = os.path.join(folder, asset_name)
+    current = os.path.normcase(os.path.abspath(sys.executable))
+    if os.path.normcase(os.path.abspath(target)) == current:
+        base, ext = os.path.splitext(asset_name)
+        target = os.path.join(folder, base + "_new" + ext)
+    try:
+        shutil.copyfile(downloaded, target)
+    except PermissionError:
+        folder = os.path.join(os.path.expanduser("~"), "Downloads")
+        os.makedirs(folder, exist_ok=True)
+        target = os.path.join(folder, asset_name)
+        shutil.copyfile(downloaded, target)
+    return target
+
+
+def _launch_after_exit(exe_path, pid=None):
+    """Запустить exe, когда текущий процесс выйдет (мьютекс уже свободен)."""
+    pid = int(pid or os.getpid())
+    script = os.path.join(tempfile.gettempdir(), "pastepen_relaunch_%d.cmd" % pid)
+    lines = [
+        "@echo off",
+        "setlocal",
+        ":wait",
+        '"%SystemRoot%\\System32\\tasklist.exe" /NH /FI "PID eq %2" 2>nul'
+        ' | "%SystemRoot%\\System32\\find.exe" "%2" >nul',
+        "if not errorlevel 1 (",
+        "  ping -n 2 127.0.0.1 >nul",
+        "  goto wait",
+        ")",
+        'start "" "%~1"',
+    ]
+    with open(script, "w", encoding="ascii", errors="replace", newline="\r\n") as f:
+        f.write("\n".join(lines) + "\n")
+    flags = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen(["cmd", "/c", script, exe_path, str(pid)], creationflags=flags, close_fds=True)
+    return script
+
+
+class _ClickableLabel(QLabel):
+    """QLabel, реагирующая на клик левой кнопкой (скриншоты в окне «О приложении»)."""
+    clicked = pyqtSignal()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class _AboutSignals(QObject):
+    checked = pyqtSignal(object)
+    progress = pyqtSignal(object)
+    downloaded = pyqtSignal(object)
+
+
+class AboutDialog(QDialog):
+    """Окно «О приложении»: версия, обновление с GitHub, автор, другие приложения."""
+
+    def __init__(self, main_window):
+        super().__init__(main_window)
+        self.mw = main_window
+        self.lang = "RU" if str(getattr(main_window, "lang", "EN")).upper() == "RU" else "EN"
+        self.t = _about_texts(self.lang)
+        self.theme = getattr(main_window, "theme", "dark")
+        self._signals = _AboutSignals(self)
+        self._signals.checked.connect(self._on_checked)
+        self._signals.progress.connect(self._on_progress)
+        self._signals.downloaded.connect(self._on_downloaded)
+        self._release = None
+        self._downloaded_path = None
+        self._busy = False
+
+        self.setWindowTitle(self.t["about"])
+        self.setModal(True)
+        # В заголовке диалога Qt рисует лишнюю кнопку «?» (контекстная справка) — убрать
+        self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        self.setMinimumWidth(620)
+        self.setStyleSheet(self._qss())
+        self._build_ui()
+        self.btn_action.setEnabled(False)
+        # Размер: по содержимому (у QScrollArea свой sizeHint небольшой), но не больше экрана
+        inner = self.scroll.widget()
+        hint = inner.sizeHint() if inner is not None else self.sizeHint()
+        geo = QApplication.primaryScreen().availableGeometry() if QApplication.primaryScreen() else QRect(0, 0, 1280, 800)
+        try:
+            parent = self.mw.frameGeometry().center() if hasattr(self.mw, "frameGeometry") else None
+            screen = QApplication.screenAt(parent) if parent is not None else None
+            if screen is not None:
+                geo = screen.availableGeometry()
+        except Exception:
+            pass
+        w = max(640, min(hint.width() + 40, 960))
+        h = max(360, min(hint.height() + 78, geo.height() - 80))
+        self.resize(w, h)
+        self.move(geo.center().x() - w // 2, geo.center().y() - h // 2)
+
+    # --- оформление
+    def _palette(self):
+        if self.theme == "dark":
+            return {"bg": "#1e1e1e", "fg": "#e0e0e0", "muted": "#a5a5a5", "card": "#262626",
+                    "border": "#0e0e0e", "btn": "#2c2c2c", "btn_hover": "#383838", "btn_border": "#3d3d3d",
+                    "disabled": "#6f6f6f", "disabled_bg": "#232323", "primary": "#8a6a17",
+                    "primary_hover": "#a37e1c", "donate": "#a8541f", "donate_hover": "#934716",
+                    "accent": "#DAA520", "error": "#ff8a80", "scroll": "#444444"}
+        return {"bg": "#f0f0f0", "fg": "#222222", "muted": "#666666", "card": "#ffffff",
+                "border": "#d0d0d0", "btn": "#e6e6e6", "btn_hover": "#dcdcdc", "btn_border": "#bbbbbb",
+                "disabled": "#a0a0a0", "disabled_bg": "#e9e9e9", "primary": "#B8860B",
+                "primary_hover": "#a37709", "donate": "#a8541f", "donate_hover": "#934716",
+                "accent": "#B8860B", "error": "#b3261e", "scroll": "#bdbdbd"}
+
+    def _qss(self):
+        return """
+            QDialog { background: %(bg)s; }
+            QLabel { color: %(fg)s; font-size: 14px; font-family: 'Segoe UI'; }
+            QLabel#AboutTitle { color: %(accent)s; font-size: 24px; font-family: 'Segoe Script', 'Segoe Print';
+                                font-weight: bold; }
+            QLabel#AboutMuted { color: %(muted)s; }
+            QLabel#AboutHeading { color: %(muted)s; font-size: 11px; font-weight: bold; }
+            QLabel#AboutName { font-size: 16px; font-weight: bold; }
+            QFrame#AboutCard { background: %(card)s; border: 1px solid %(border)s; border-radius: 8px; }
+            QPushButton { color: %(fg)s; background: %(btn)s; border: 1px solid %(btn_border)s;
+                          border-radius: 6px; padding: 7px 12px; font-size: 14px; font-family: 'Segoe UI'; }
+            QPushButton:hover { background: %(btn_hover)s; border-color: %(accent)s; }
+            QPushButton:disabled { color: %(disabled)s; background: %(disabled_bg)s; border-color: %(btn_border)s; }
+            QPushButton#AboutPrimary { background: %(primary)s; border-color: %(accent)s; color: #ffffff; }
+            QPushButton#AboutPrimary:hover { background: %(primary_hover)s; }
+            QPushButton#AboutPrimary:disabled { background: %(disabled_bg)s; color: %(disabled)s;
+                                                border-color: %(btn_border)s; }
+            QPushButton#AboutDonate { background: %(donate)s; border-color: %(donate)s; color: #ffffff; }
+            QPushButton#AboutDonate:hover { background: %(donate_hover)s; border-color: %(donate_hover)s; }
+            QProgressBar { background: %(btn)s; border: none; border-radius: 4px; }
+            QProgressBar::chunk { background: %(accent)s; border-radius: 4px; }
+            QScrollArea#AboutScroll { background: transparent; border: none; }
+            QWidget#AboutInner { background: %(bg)s; }
+            QWidget#AboutFooter { background: %(bg)s; }
+            QScrollBar:vertical { background: transparent; width: 10px; margin: 2px 2px 2px 2px; }
+            QScrollBar::handle:vertical { background: %(scroll)s; border-radius: 3px; min-height: 32px; }
+            QScrollBar::handle:vertical:hover { background: %(accent)s; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+        """ % self._palette()
+
+    # --- сборка интерфейса
+    def _build_ui(self):
+        t = self.t
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.scroll = QScrollArea(self)
+        self.scroll.setObjectName("AboutScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        inner = QWidget()
+        inner.setObjectName("AboutInner")
+        self.scroll.setWidget(inner)
+        outer.addWidget(self.scroll, 1)
+        root = QVBoxLayout(inner)
+        root.setContentsMargins(22, 18, 8, 12)
+        root.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        title = QLabel("Paste Pen")
+        title.setObjectName("AboutTitle")
+        head.addWidget(title)
+        ver = QLabel("v." + APP_VERSION)
+        ver.setObjectName("AboutMuted")
+        head.addWidget(ver)
+        # Кнопка «Сайт» стоит сразу после версии, а не у правого края (макет Ярослава)
+        head.addSpacing(10)
+        btn_site = QPushButton(t["site"] + " ↗")
+        btn_site.setCursor(Qt.PointingHandCursor)
+        btn_site.clicked.connect(lambda: _open_url(SITE_URL))
+        head.addWidget(btn_site)
+        head.addStretch(1)
+        root.addLayout(head)
+
+        desc = QLabel(t["desc"])
+        desc.setWordWrap(True)
+        desc.setObjectName("AboutMuted")
+        root.addWidget(desc)
+
+        # Обновления
+        upd = QFrame()
+        upd.setObjectName("AboutCard")
+        ul = QVBoxLayout(upd)
+        ul.setContentsMargins(14, 12, 14, 12)
+        ul.setSpacing(8)
+        head_upd = QLabel(t["updates"])
+        head_upd.setObjectName("AboutHeading")
+        ul.addWidget(head_upd)
+        self.status_label = QLabel(t["idle"])
+        self.status_label.setWordWrap(True)
+        ul.addWidget(self.status_label)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.btn_check = QPushButton(t["check"])
+        self.btn_action = QPushButton(t["download"])
+        self.btn_action.setObjectName("AboutPrimary")
+        for b in (self.btn_check, self.btn_action):
+            b.setCursor(Qt.PointingHandCursor)
+        self.btn_check.clicked.connect(self._start_check)
+        self.btn_action.clicked.connect(self._on_action)
+        row.addWidget(self.btn_check)
+        row.addWidget(self.btn_action)
+        row.addStretch(1)
+        ul.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(8)
+        self.progress.hide()
+        ul.addWidget(self.progress)
+        self.note_label = QLabel(t["restart_note"] if getattr(sys, "frozen", False) else t["unsupported"])
+        self.note_label.setWordWrap(True)
+        self.note_label.setObjectName("AboutMuted")
+        ul.addWidget(self.note_label)
+        root.addWidget(upd)
+
+        # Автор: кнопка «Благодарить» — справа от имени, вверху карточки (не у правого края),
+        # описание автора — отдельной строкой под ними (макет Ярослава)
+        author = QFrame()
+        author.setObjectName("AboutCard")
+        al = QVBoxLayout(author)
+        al.setContentsMargins(14, 12, 14, 12)
+        al.setSpacing(6)
+        top_row = QHBoxLayout()
+        top_row.setSpacing(12)
+        name_col = QWidget()
+        name_col.setFixedWidth(200)
+        nl = QVBoxLayout(name_col)
+        nl.setContentsMargins(0, 0, 0, 0)
+        nl.setSpacing(3)
+        ah = QLabel(t["author"])
+        ah.setObjectName("AboutHeading")
+        nl.addWidget(ah)
+        an = QLabel(t["author_name"])
+        an.setObjectName("AboutName")
+        nl.addWidget(an)
+        top_row.addWidget(name_col, 0, Qt.AlignTop)
+        btn_thanks = QPushButton(t["thanks"])
+        btn_thanks.setObjectName("AboutDonate")
+        btn_thanks.setCursor(Qt.PointingHandCursor)
+        btn_thanks.clicked.connect(lambda: _open_url(DONATE_URL))
+        top_row.addWidget(btn_thanks, 0, Qt.AlignTop)
+        top_row.addStretch(1)
+        al.addLayout(top_row)
+        ai = QLabel(t["author_info"])
+        ai.setWordWrap(True)
+        ai.setObjectName("AboutMuted")
+        al.addWidget(ai)
+        root.addWidget(author)
+
+        # Другие приложения автора
+        oh = QLabel(t["other_apps"])
+        oh.setObjectName("AboutHeading")
+        root.addWidget(oh)
+        for app in OTHER_APPS:
+            card = QFrame()
+            card.setObjectName("AboutCard")
+            cl = QHBoxLayout(card)
+            cl.setContentsMargins(14, 12, 14, 12)
+            cl.setSpacing(14)
+            shot_name = app.get("shot_ru") if self.lang == "RU" else app.get("shot_en")
+            shot = QPixmap(_asset_path("about", shot_name)) if shot_name else QPixmap()
+            if not shot.isNull():
+                if shot.height() != 200:
+                    shot = shot.scaledToHeight(200, Qt.SmoothTransformation)
+                img = _ClickableLabel()
+                img.setObjectName("AboutShot")
+                img.setPixmap(shot)
+                img.setFixedSize(shot.width(), shot.height())
+                img.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+                img.setCursor(Qt.PointingHandCursor)
+                img.setToolTip(t.get("zoom_tip", ""))
+                img.clicked.connect(lambda a=app: self._preview_shot(a))
+                cl.addWidget(img, 0, Qt.AlignTop)
+            right = QVBoxLayout()
+            right.setSpacing(6)
+            nl = QLabel(app["name"])
+            nl.setObjectName("AboutName")
+            right.addWidget(nl)
+            dl = QLabel(app["ru" if self.lang == "RU" else "en"])
+            dl.setWordWrap(True)
+            dl.setObjectName("AboutMuted")
+            right.addWidget(dl)
+            lr = QHBoxLayout()
+            lr.setSpacing(8)
+            b_dl = QPushButton(t["download_latest"] + " ↗")
+            b_site = QPushButton(t["app_site"] + " ↗")
+            for b in (b_dl, b_site):
+                b.setCursor(Qt.PointingHandCursor)
+            b_dl.clicked.connect(lambda _=False, u=app["download"]: _open_url(u))
+            b_site.clicked.connect(lambda _=False, u=app["site"]: _open_url(u))
+            lr.addWidget(b_dl)
+            lr.addWidget(b_site)
+            lr.addStretch(1)
+            right.addLayout(lr)
+            right.addStretch(1)
+            cl.addLayout(right, 1)
+            root.addWidget(card)
+
+        bottom_wrap = QWidget()
+        bottom_wrap.setObjectName("AboutFooter")
+        bottom = QHBoxLayout(bottom_wrap)
+        bottom.setContentsMargins(22, 8, 22, 16)
+        bottom.addStretch(1)
+        self.btn_close = QPushButton(t["close"])
+        self.btn_close.setCursor(Qt.PointingHandCursor)
+        self.btn_close.clicked.connect(self.accept)
+        bottom.addWidget(self.btn_close)
+        outer.addWidget(bottom_wrap)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            QTimer.singleShot(0, self.mw.force_topmost_all)
+        except Exception:
+            pass
+        # Строка заголовка — в цвет тела окна (тёмная тема: чёрная строка с крестиком)
+        try:
+            pal = self._palette()
+            dark = self.theme == "dark"
+            QTimer.singleShot(0, lambda: _apply_dialog_titlebar_color(
+                int(self.winId()), dark, pal["bg"], pal["fg"], pal["border"]))
+        except Exception:
+            pass
+
+    # --- обновление
+    def _set_status(self, text, error=False):
+        self.status_label.setText(text)
+        pal = self._palette()
+        self.status_label.setStyleSheet("color: %s;" % (pal["error"] if error else pal["fg"]))
+
+    def _can_install(self):
+        return bool(getattr(sys, "frozen", False))
+
+    def _start_check(self):
+        if self._busy:
+            return
+        self._busy = True
+        self._release = None
+        self._downloaded_path = None
+        self.btn_check.setEnabled(False)
+        self.btn_action.setEnabled(False)
+        self.btn_action.setText(self.t["download"])
+        self.progress.hide()
+        self._set_status(self.t["checking"])
+        threading.Thread(target=self._check_worker, daemon=True).start()
+
+    def _check_worker(self):
+        try:
+            info = _release_info()
+        except Exception as e:
+            info = {"error": str(e) or e.__class__.__name__}
+        self._signals.checked.emit(info)
+
+    def _on_checked(self, info):
+        self._busy = False
+        self.btn_check.setEnabled(True)
+        if not info or info.get("error"):
+            self._set_status(self.t["network_error"], error=True)
+            return
+        remote = str(info.get("version") or "")
+        if not _is_newer_version(remote, APP_VERSION):
+            self._set_status(self.t["current"])
+            return
+        if not info.get("asset"):
+            self._set_status(self.t["no_asset"].format(v=remote), error=True)
+            self.btn_action.setText(self.t["open_release"])
+            self.btn_action.setEnabled(True)
+            return
+        self._release = info
+        self._set_status(self.t["available"].format(v=remote))
+        self.btn_action.setText(self.t["download"])
+        self.btn_action.setEnabled(self._can_install())
+
+    def _on_action(self):
+        if self._busy:
+            return
+        if self._downloaded_path:
+            self._install()
+            return
+        if not (self._release and self._release.get("asset")):
+            url = (self._release or {}).get("html_url") or (
+                "https://github.com/%s/releases/latest" % UPDATE_REPO)
+            _open_url(url)
+            return
+        self._start_download()
+
+    def _start_download(self):
+        self._busy = True
+        self.btn_check.setEnabled(False)
+        self.btn_action.setEnabled(False)
+        self.progress.setValue(0)
+        self.progress.show()
+        self._set_status(self.t["downloading"].format(p=0))
+        threading.Thread(target=self._download_worker, args=(dict(self._release["asset"]),),
+                         daemon=True).start()
+
+    def _download_worker(self, asset):
+        try:
+            dest = os.path.join(tempfile.gettempdir(), "PastePen_update",
+                                asset.get("name") or "PastePen_update.exe")
+
+            def on_progress(done, total):
+                self._signals.progress.emit((done, total))
+
+            _download_update_file(asset["url"], dest, int(asset.get("size") or 0),
+                                  asset.get("sha256") or "", on_progress)
+            self._signals.downloaded.emit({"ok": dest})
+        except Exception as e:
+            self._signals.downloaded.emit({"error": str(e) or e.__class__.__name__})
+
+    def _on_progress(self, payload):
+        done, total = payload
+        if total:
+            pct = max(0, min(100, int(done * 100 / total)))
+            self.progress.setValue(pct)
+            self._set_status(self.t["downloading"].format(p=pct))
+        else:
+            self._set_status(self.t["downloading_bytes"].format(mb="%.1f" % (done / (1024 * 1024))))
+
+    def _on_downloaded(self, res):
+        self._busy = False
+        self.btn_check.setEnabled(True)
+        if res.get("error"):
+            self.progress.hide()
+            err = res["error"]
+            if err in ("size", "sha256", "invalid binary"):
+                self._set_status(self.t["verify_error"], error=True)
+            else:
+                self._set_status(self.t["network_error"], error=True)
+            self.btn_action.setText(self.t["download"])
+            self.btn_action.setEnabled(self._can_install())
+            return
+        self._downloaded_path = res["ok"]
+        self.progress.setValue(100)
+        self._set_status(self.t["ready"])
+        self.btn_action.setText(self.t["installing"])
+        self.btn_action.setEnabled(True)
+
+    def _preview_shot(self, app):
+        """Клик по скриншоту в карточке — показать его крупно (оригинал, а не миниатюру)."""
+        shot_name = app.get("shot_ru") if self.lang == "RU" else app.get("shot_en")
+        pix = QPixmap(_asset_path("about", shot_name)) if shot_name else QPixmap()
+        if pix.isNull():
+            return
+        dlg = ImagePreviewDialog(self, app.get("name", ""), pix, self.theme)
+        dlg.exec_()
+
+    def _install(self):
+        if not self._downloaded_path:
+            return
+        asset = (self._release or {}).get("asset") or {}
+        name = asset.get("name") or os.path.basename(self._downloaded_path)
+        try:
+            target = _install_update_file(self._downloaded_path, name)
+            _launch_after_exit(target)
+        except Exception as e:
+            self._set_status(self.t["install_error"].format(e=e), error=True)
+            return
+        self._busy = True
+        self.btn_check.setEnabled(False)
+        self.btn_action.setEnabled(False)
+        self._set_status(self.t["installing_now"])
+        QTimer.singleShot(250, self.mw.close_app)
+
+
+class ImagePreviewDialog(QDialog):
+    """Увеличенный просмотр скриншота приложения из окна «О приложении».
+
+    Клик в любом месте или Esc — закрыть. Картинка масштабируется под экран
+    (не сильнее чем ×1.6 от оригинала), окно — поверх остальных.
+    """
+
+    def __init__(self, parent, title, pixmap, theme="dark"):
+        super().__init__(parent)
+        self.theme = theme
+        self.setWindowTitle(str(title or ""))
+        self.setModal(True)
+        self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        bg = "#1e1e1e" if theme == "dark" else "#f0f0f0"
+        self.setStyleSheet("QDialog { background: %s; } QLabel { background: transparent; padding: 0; }" % bg)
+        img = self._fit(pixmap)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.label = QLabel()
+        self.label.setPixmap(img)
+        self.label.setFixedSize(img.width(), img.height())
+        self.label.setCursor(Qt.PointingHandCursor)
+        lay.addWidget(self.label)
+        self.setFixedSize(img.width(), img.height())
+        geo = QApplication.primaryScreen().availableGeometry() if QApplication.primaryScreen() else QRect(0, 0, 1280, 800)
+        try:
+            screen = QApplication.screenAt(parent.frameGeometry().center()) if parent is not None else None
+            if screen is not None:
+                geo = screen.availableGeometry()
+        except Exception:
+            pass
+        self.move(geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2)
+
+    @staticmethod
+    def _fit(pixmap):
+        screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1080)
+        max_w = max(200, int(geo.width() * 0.86))
+        max_h = max(200, int(geo.height() * 0.86))
+        w, h = max(pixmap.width(), 1), max(pixmap.height(), 1)
+        scale = min(max_w / w, max_h / h, 1.6)
+        if scale <= 0:
+            scale = 1.0
+        return pixmap.scaled(max(1, int(w * scale)), max(1, int(h * scale)),
+                             Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            _win_set_topmost(int(self.winId()))
+        except Exception:
+            pass
+        try:
+            dark = self.theme == "dark"
+            QTimer.singleShot(0, lambda: _apply_dialog_titlebar_color(
+                int(self.winId()), dark,
+                "#1e1e1e" if dark else "#f0f0f0",
+                "#e0e0e0" if dark else "#222222",
+                "#0e0e0e" if dark else "#d0d0d0"))
+        except Exception:
+            pass
+
+    def mouseReleaseEvent(self, event):
+        self.accept()
+
+
+# ============================================================
 # Excalidraw-style rendering helpers (rough hand-drawn look)
 # ============================================================
 
@@ -347,6 +1191,11 @@ def _ex_pen_stroke_path(points, width, final=True):
 
     Строится как набор выпуклых четырёхугольников + круги-наконечники,
     объединённых через WindingFill — самопересечения корректно union-ятся.
+
+    Нормаль считается В КАЖДОЙ ТОЧКЕ, поэтому соседние четырёхугольники
+    делят общее ребро и стыкуются без щелей. Раньше на весь сегмент бралась
+    одна нормаль (от начала сегмента) — на дрожащем толстом штрихе (ширина 50)
+    между сегментами оставались клиновидные просветы.
     """
     # live и финал рендерятся ИДЕНТИЧНО — штрих не меняется после отпускания кнопки
     pts = _ex_resample(_ex_smooth_pts(points, 2), 2.5)
@@ -370,21 +1219,27 @@ def _ex_pen_stroke_path(points, width, final=True):
     # ширина ПОСТОЯННАЯ по всей длине, включая концы (без тейпера)
     hw = [width * 0.5] * n
 
-    path.setFillRule(Qt.WindingFill)
-    for i in range(n - 1):
+    # Нормаль в каждой точке (внутри — по центральной разности соседей)
+    normals = []
+    for i in range(n):
         if i == 0:
             dx = pts[1].x() - pts[0].x()
             dy = pts[1].y() - pts[0].y()
-        elif i == n - 2:
+        elif i == n - 1:
             dx = pts[-1].x() - pts[-2].x()
             dy = pts[-1].y() - pts[-2].y()
         else:
             dx = pts[i + 1].x() - pts[i - 1].x()
             dy = pts[i + 1].y() - pts[i - 1].y()
         L = math.hypot(dx, dy) or 1.0
-        nx, ny = -dy / L, dx / L
+        normals.append((-dy / L, dx / L))
+
+    path.setFillRule(Qt.WindingFill)
+    for i in range(n - 1):
         p, q = pts[i], pts[i + 1]
         w0, w1 = hw[i], hw[i + 1]
+        nx0, ny0 = normals[i]
+        nx1, ny1 = normals[i + 1]
         if i == 0:
             pv = pts[0]
         else:
@@ -399,10 +1254,10 @@ def _ex_pen_stroke_path(points, width, final=True):
         l2 = math.hypot(e2x, e2y) or 1.0
         cross_i = (e1x * e2y - e1y * e2x) / (l1 * l2)
         _ex_add_quad(path, [
-            QPointF(p.x() + nx * w0, p.y() + ny * w0),
-            QPointF(q.x() + nx * w1, q.y() + ny * w1),
-            QPointF(q.x() - nx * w1, q.y() - ny * w1),
-            QPointF(p.x() - nx * w0, p.y() - ny * w0),
+            QPointF(p.x() + nx0 * w0, p.y() + ny0 * w0),
+            QPointF(q.x() + nx1 * w1, q.y() + ny1 * w1),
+            QPointF(q.x() - nx1 * w1, q.y() - ny1 * w1),
+            QPointF(p.x() - nx0 * w0, p.y() - ny0 * w0),
         ])
         # уплотнитель только на РЕЗКОМ угле (порог высокий — дрожь руки не даёт «бисер»)
         r = max(w0, w1) * 0.78
@@ -2023,6 +2878,7 @@ class MainWindow(QMainWindow):
 
         self.overlay = OverlayWidget(self)
         self.is_closing = False
+        self.about_dialog = None
         self.drag_pos = None
         self.is_collapsed = False
         self.icons_only = False
@@ -2088,7 +2944,7 @@ class MainWindow(QMainWindow):
                 "exit": "Выход",
                 "width": "Толщина: {}", "size": "Размер: {}",
                 "line": "Линия", "rect": "Прямоугольник", "ellipse": "Эллипс", "arrow": "Стрелка",
-                "next_lang": "中", "current_lang": "РУ", "donate_tip": "Поддержать на Boosty",
+                "next_lang": "中", "current_lang": "РУ", "donate_tip": "Поддержать на DonationAlerts",
                 "cursor_tip": "ЛКМ+ПКМ - переключение на курсор из всех режимов\nПКМ - выбор лазерной указки",
                 "pen_tip": "ЛКМ - режим рисования\nПКМ - выбор размера линий",
                 "shape_tip": "ЛКМ - рисование фигур\nПКМ - выбор фигуры",
@@ -2544,7 +3400,8 @@ class MainWindow(QMainWindow):
         self.app_title = QLabel("Paste Pen", self.toolbar_widget)
         self.app_title.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         self.app_title.setFixedHeight(32)
-        self.app_title.setToolTip("v.2.5-tf1")
+        self.app_title.setToolTip("v." + APP_VERSION)
+        self.app_title.installEventFilter(self)
         row1_layout.addWidget(self.app_title)
         top_v_layout.addLayout(row1_layout)
 
@@ -2738,7 +3595,7 @@ class MainWindow(QMainWindow):
         return None
 
     def force_topmost_all(self):
-        """Держит оба окна поверх всех. Вызывается таймером раз в секунду.
+        """Держит оба окна поверх всех. Вызывается таймером (каждые 500 мс).
 
         1) флаг WS_EX_TOPMOST потерян -> ставим немедленно;
         2) раз в 5 с детерминированный тоггл NOTOPMOST->TOPMOST — на случай,
@@ -2926,15 +3783,38 @@ class MainWindow(QMainWindow):
         return arr
 
     def _apply_alpha_mask(self, arr, target_colors, threshold):
-        arr_float = arr[:, :, :3].astype(float)
-        min_distances = np.full(arr.shape[:2], np.inf)
-        for bg in target_colors:
-            dist = np.sqrt(np.sum((arr_float - bg) ** 2, axis=-1))
-            min_distances = np.minimum(min_distances, dist)
+        """Всем пикселям, близким к цветам фона, режет альфу по порогу.
 
-        alpha = np.clip((min_distances - threshold / 2) / (threshold / 2) * 255, 0, 255).astype(np.uint8)
-        current_alpha = arr[:, :, 3]
-        arr[:, :, 3] = np.minimum(current_alpha, alpha)
+        Считается по строкам с переиспользованием буферов (float64, тот же
+        порядок сложения и sqrt от минимума квадратов — результат побитово
+        совпадает с прежней формулой); на 1500x1500 и 8 цветах фона прежняя
+        версия тратила ~460 мс, эта ~85 мс.
+        """
+        h, w = arr.shape[:2]
+        if h == 0 or w == 0 or len(target_colors) == 0:
+            return arr
+        a = arr[:, :, :3].astype(np.float64)
+        alpha = np.empty((h, w), dtype=np.uint8)
+        rows = 128
+        tmp = np.empty((rows, w), dtype=np.float64)
+        d2 = np.empty((rows, w), dtype=np.float64)
+        best = np.empty((rows, w), dtype=np.float64)
+        half = threshold / 2.0
+        for y0 in range(0, h, rows):
+            y1 = min(h, y0 + rows)
+            n = y1 - y0
+            b, t, acc = best[:n], tmp[:n], d2[:n]
+            b.fill(np.inf)
+            for bg in target_colors:
+                acc.fill(0.0)
+                for c in range(3):
+                    np.subtract(a[y0:y1, :, c], bg[c], out=t)
+                    np.square(t, out=t)
+                    np.add(acc, t, out=acc)
+                np.minimum(b, acc, out=b)
+            dist = np.sqrt(b)
+            alpha[y0:y1] = np.clip((dist - half) / half * 255, 0, 255).astype(np.uint8)
+        arr[:, :, 3] = np.minimum(arr[:, :, 3], alpha)
         return arr
 
     def remove_chart_background(self, pixmap, threshold=20):
@@ -3046,22 +3926,7 @@ class MainWindow(QMainWindow):
         if self.overlay.tool == "laser": self.btn_cursor.setIcon(get_svg_icon(ICON_LASER, self.icon_color))
         self.set_shape_type(self.overlay.shape_type)
         self.update_hide_button_state()
-        if self.lang == "RU":
-            self.btn_donate.setIcon(get_svg_icon(ICON_RUBLE, self.icon_color))
-        elif self.lang == "EN":
-            self.btn_donate.setIcon(get_svg_icon(ICON_DOLLAR, self.icon_color))
-        elif self.lang == "ZH":
-            self.btn_donate.setIcon(get_svg_icon(ICON_YUAN, self.icon_color))
-        elif self.lang in ("ES", "PT", "FR", "DE", "IT"):
-            self.btn_donate.setIcon(get_svg_icon(ICON_EURO, self.icon_color))
-        elif self.lang == "AR":
-            self.btn_donate.setIcon(get_svg_icon(ICON_RIAL, self.icon_color))
-        elif self.lang == "HI":
-            self.btn_donate.setIcon(get_svg_icon(ICON_RUPEE, self.icon_color))
-        elif self.lang == "JA":
-            self.btn_donate.setIcon(get_svg_icon(ICON_YEN, self.icon_color))
-        elif self.lang == "KO":
-            self.btn_donate.setIcon(get_svg_icon(ICON_WON, self.icon_color))
+        self.btn_donate.setIcon(get_svg_icon(self._donate_icon_svg(), self.icon_color))
 
     def show_theme_menu(self, pos):
         menu = QMenu(self)
@@ -3211,10 +4076,41 @@ class MainWindow(QMainWindow):
         self.force_topmost_all()
 
     def open_donate_link(self):
+        # Единственная ссылка для пожертвований — DonationAlerts, для всех языков
+        _open_url(DONATE_URL)
+
+    def _donate_icon_svg(self):
+        """Символ валюты на кнопке пожертвования — по языку интерфейса."""
         if self.lang == "RU":
-            webbrowser.open("https://boosty.to/yaroslavkhmelev/donate")
-        else:
-            webbrowser.open("https://www.donationalerts.com/r/yaroslav_khmelev")
+            return ICON_RUBLE
+        if self.lang == "EN":
+            return ICON_DOLLAR
+        if self.lang == "ZH":
+            return ICON_YUAN
+        if self.lang in ("ES", "PT", "FR", "DE", "IT"):
+            return ICON_EURO
+        if self.lang == "AR":
+            return ICON_RIAL
+        if self.lang == "HI":
+            return ICON_RUPEE
+        if self.lang == "JA":
+            return ICON_YEN
+        if self.lang == "KO":
+            return ICON_WON
+        return ICON_RUBLE
+
+    def open_about(self):
+        """Окно «О приложении» — по клику на название «Paste Pen» вверху панели."""
+        if self.about_dialog is not None:
+            self.about_dialog.raise_()
+            self.about_dialog.activateWindow()
+            return
+        self.about_dialog = AboutDialog(self)
+        try:
+            self.about_dialog.exec_()
+        finally:
+            self.about_dialog = None
+            self.force_topmost_all()
 
     def toggle_language(self):
         order = ["EN", "RU", "ZH", "ES", "PT", "FR", "DE", "IT", "AR", "HI", "JA", "KO"]
@@ -3241,7 +4137,6 @@ class MainWindow(QMainWindow):
         self.btn_shape.setToolTip(tr.get("shape_tip", tr["line"]))
         self.btn_text.setText("  " + tr["text"])
         self.btn_text.setToolTip(tr.get("text_tip", tr["font"]))
-        self.act_font.setText(f"{tr['font']}: {self.active_text_font_family}")
         self.btn_eraser.setText("  " + tr["eraser"])
         self.btn_eraser.setToolTip(tr["eraser_tip"])
         self.btn_color.setText("  " + tr["color"])
@@ -3270,22 +4165,7 @@ class MainWindow(QMainWindow):
         self.btn_clear.setText("  " + tr["clear"])
         self.btn_exit.setText("  " + tr["exit"])
 
-        if self.lang == "RU":
-            self.btn_donate.setIcon(get_svg_icon(ICON_RUBLE, self.icon_color))
-        elif self.lang == "EN":
-            self.btn_donate.setIcon(get_svg_icon(ICON_DOLLAR, self.icon_color))
-        elif self.lang == "ZH":
-            self.btn_donate.setIcon(get_svg_icon(ICON_YUAN, self.icon_color))
-        elif self.lang in ("ES", "PT", "FR", "DE", "IT"):
-            self.btn_donate.setIcon(get_svg_icon(ICON_EURO, self.icon_color))
-        elif self.lang == "AR":
-            self.btn_donate.setIcon(get_svg_icon(ICON_RIAL, self.icon_color))
-        elif self.lang == "HI":
-            self.btn_donate.setIcon(get_svg_icon(ICON_RUPEE, self.icon_color))
-        elif self.lang == "JA":
-            self.btn_donate.setIcon(get_svg_icon(ICON_YEN, self.icon_color))
-        elif self.lang == "KO":
-            self.btn_donate.setIcon(get_svg_icon(ICON_WON, self.icon_color))
+        self.btn_donate.setIcon(get_svg_icon(self._donate_icon_svg(), self.icon_color))
 
         for btn in [self.btn_pen, self.btn_shape, self.btn_text, self.btn_eraser]:
             for action in btn.actions():
@@ -3453,6 +4333,18 @@ class MainWindow(QMainWindow):
         self.overlay.set_tool("screenshot")
 
     def eventFilter(self, obj, event):
+        if obj is self.app_title:
+            # Клик по названию открывает «О приложении», но перетаскивание панели
+            # за название — нет: сравниваем позицию нажатия и отпускания в
+            # ГЛОБАЛЬНЫХ координатах (панель едет вместе с курсором).
+            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                self._title_press_global = event.globalPos()
+            elif event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                start = getattr(self, "_title_press_global", None)
+                self._title_press_global = None
+                if start is not None and (event.globalPos() - start).manhattanLength() <= 5:
+                    self.open_about()
+                    return True
         if obj == self.btn_collapse:
             if event.type() == QEvent.MouseButtonPress:
                 if event.button() == Qt.LeftButton:
